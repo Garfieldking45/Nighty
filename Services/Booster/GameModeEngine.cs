@@ -215,7 +215,7 @@ public sealed class GameModeEngine
         int ok = 0, failed = 0; string? why = null; bool unverified = false;
         foreach (var c in session.Clients)
         {
-            if (done.Contains(c.Id)) { ok++; continue; }
+            if (done.Contains(c.Id)) { ok++; Reassert(action, target(c), value); continue; }
             if (!MayTry(action, c.Id)) { failed++; continue; }
             var r = _d.Journal.Apply(SessionId!, action, target(c), value);
             if (r.Ok || r.Status == ApplyStatus.Unverified) { done.Add(c.Id); ok++; unverified |= r.Status == ApplyStatus.Unverified; }
@@ -225,6 +225,20 @@ public sealed class GameModeEngine
         string where = session.Clients.Count == 1 ? "" : $" ({ok} of {session.Clients.Count} clients)";
         if (failed == 0) SetReport(action, unverified ? ActionState.AppliedUnverified : ActionState.Applied, okText + where + (unverified ? " (could not confirm)" : ""));
         else SetReport(action, ok > 0 ? ActionState.AppliedUnverified : ActionState.Failed, $"{ok} set, {failed} could not be changed ({why ?? "access denied"})");
+    }
+
+    /// <summary>
+    /// Something else (Roblox, a vendor tool, Windows) can put a value back after Nighty set it. Re-read it every tick and write ours
+    /// again. The journal entry from the first apply still holds the real original, so restoring at the end is unaffected.
+    /// </summary>
+    private void Reassert(string action, ISettingTarget t, string value)
+    {
+        var now = t.Read();
+        if (!now.IsOk || now.Value == value) return;
+        var w = t.Write(value);
+        _d.Log(w.Ok
+            ? $"{t.Description} had been changed to '{now.Value}' by another program; set back to '{value}'."
+            : $"{t.Description} was changed to '{now.Value}' by another program and could not be set back ({w.Detail}).");
     }
 
     // ---------------------------------------------------------------- power

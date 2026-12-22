@@ -69,7 +69,7 @@ public static class FrameRateInspector
         string? launcherFile = null; var launcherFlags = (IReadOnlyDictionary<string, string>)new Dictionary<string, string>(); bool manages = false;
         if (launcher is LauncherKind.Bloxstrap or LauncherKind.Fishstrap or LauncherKind.Voidstrap or LauncherKind.Froststrap)
         {
-            string root = Path.Combine(localAppData, launcher.ToString());
+            string root = RobloxClientDetector.LauncherRoot(localAppData, launcher.ToString());
             launcherFile = Path.Combine(root, "Modifications", "ClientSettings", "ClientAppSettings.json");
             launcherFlags = ReadFlags(launcherFile, notes);
             manages = launcherFlags.Count > 0 || SettingsSayFlagManager(Path.Combine(root, "Settings.json"));
@@ -89,7 +89,7 @@ public static class FrameRateInspector
         var order = new List<string>();
         if (prefer is not (LauncherKind.Unknown or LauncherKind.Official)) order.Add(prefer.ToString());
         order.AddRange(Launchers.Append("Roblox").Where(l => !order.Contains(l)));
-        return order.Select(r => Path.Combine(local, r, "Versions")).Where(Directory.Exists)
+        return order.SelectMany(r => RobloxClientDetector.LauncherRootCandidates(local, r)).Select(r => Path.Combine(r, "Versions")).Where(Directory.Exists)
             .SelectMany(r => new DirectoryInfo(r).GetDirectories("version-*"))
             .Where(d => File.Exists(Path.Combine(d.FullName, "RobloxPlayerBeta.exe")))
             .OrderByDescending(d => d.LastWriteTimeUtc).Select(d => d.FullName).FirstOrDefault();

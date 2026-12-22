@@ -301,7 +301,7 @@ public sealed class RobloxService
         catch { }
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string[] roots = { "Roblox", "Bloxstrap", "Fishstrap", "Froststrap", "Voidstrap" };
-        return roots.Select(r => Path.Combine(local, r, "Versions"))
+        return roots.SelectMany(r => Booster.RobloxClientDetector.LauncherRootCandidates(local, r)).Select(r => Path.Combine(r, "Versions"))
             .Where(Directory.Exists)
             .SelectMany(r => new DirectoryInfo(r).GetDirectories("version-*"))
             .Where(d => File.Exists(Path.Combine(d.FullName, "RobloxPlayerBeta.exe")))

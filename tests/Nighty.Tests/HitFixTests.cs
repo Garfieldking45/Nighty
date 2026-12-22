@@ -1,4 +1,4 @@
-using Nighty.Native;
+﻿using Nighty.Native;
 using Nighty.Services;
 using Xunit;
 using static Nighty.Native.CpuTopology;
@@ -176,6 +176,57 @@ public class ClickerHealthTests
         n = -1000;
         c.Start(); Thread.Sleep(10); c.Stop();
         Assert.True(c.MaxAfterClickMs < 60);
+    }
+}
+
+[Collection("clicker")]
+public class ClickerCostTests
+{
+    private readonly Xunit.Abstractions.ITestOutputHelper _out;
+    public ClickerCostTests(Xunit.Abstractions.ITestOutputHelper o) => _out = o;
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern bool QueryProcessCycleTime(IntPtr h, out ulong cycles);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+    // Cycle counts, not TotalProcessorTime: Windows charges CPU time in whole clock ticks, which misreads short spins badly.
+    private static ulong Cycles() { QueryProcessCycleTime(GetCurrentProcess(), out var c); return c; }
+
+    /// <summary>Cycles one core delivers per second here, measured with a busy loop.</summary>
+    private static double CyclesPerCoreSecond()
+    {
+        ulong c0 = Cycles(); var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < 500) Thread.SpinWait(50);
+        return (Cycles() - c0) / sw.Elapsed.TotalSeconds;
+    }
+
+    /// <summary>
+    /// Hold-mode bursts like a real fight (40 CPS, 16% hold, HitFix). Busy-spinning for precision used to take 15-25% of a core,
+    /// with the whole app raised above Roblox, and cost about a third of Roblox's frames on a 6-core laptop. It must stay cheap
+    /// and keep every click within 1 ms of its deadline.
+    /// </summary>
+    [Fact]
+    public void HitFix_clicking_leaves_the_cpu_to_the_game_and_stays_on_time()
+    {
+        var host = new ClickerHost
+        {
+            Precision = () => Nighty.Models.PrecisionMode.Efficient, Allowed = _ => true, Busy = () => false, InStopZone = () => false,
+            AfterClick = () => { }, ProcessTuning = false,
+        };
+        var c = new ClickerService(new Nighty.Models.ClickerSettings { Cps = 40, DutyCycle = 16, HitFix = true, Enabled = true }, new RecordingSink(), host);
+        for (int w = 0; w < 6; w++) { c.Start(); Thread.Sleep(400); c.Stop(); }   // warm-up: JIT, timer creation, tuner learning
+        double perCore = CyclesPerCoreSecond();
+
+        ulong c0 = Cycles(); var sw = System.Diagnostics.Stopwatch.StartNew();
+        double worstLate = 0; long late = 0, clicks = 0;
+        for (int burst = 0; burst < 10; burst++)
+        {
+            c.Start(); Thread.Sleep(300); c.Stop();
+            worstLate = Math.Max(worstLate, c.MaxLateMs); late += c.LateClicks; clicks += c.TotalClicks;
+        }
+        double cpuPct = 100 * (Cycles() - c0) / sw.Elapsed.TotalSeconds / perCore;
+        _out.WriteLine($"clicker {cpuPct:0.0}% of one core over {sw.Elapsed.TotalSeconds:0.0} s, {clicks} clicks, {late} later than 1 ms, worst {worstLate:0.00} ms late");
+        Assert.True(clicks >= 10 * 10, $"only {clicks} clicks");
+        Assert.True(cpuPct < 10, $"clicker used {cpuPct:0.0}% of a core");
+        Assert.True(late <= clicks / 20, $"{late} of {clicks} clicks were more than 1 ms late");
     }
 }
 

@@ -62,7 +62,7 @@ public sealed class RobloxAssetsService
         try
         {
             AddRoot("Roblox", Path.Combine(local, "Roblox"), false);
-            foreach (var s in Straps) AddRoot(s, Path.Combine(local, s), true);
+            foreach (var s in Straps) AddRoot(s, Booster.RobloxClientDetector.LauncherRoot(local, s), true);   // Local or Roaming (Froststrap)
         }
         catch (Exception ex) { Log.Warn("Looking for Roblox failed", ex); }
 

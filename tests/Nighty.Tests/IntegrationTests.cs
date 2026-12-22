@@ -140,6 +140,29 @@ public class FrameRateInspectorTests : IDisposable
     }
 
     [Fact]
+    public void Froststrap_keeping_its_versions_and_flags_in_roaming_AppData_is_read_correctly()
+    {
+        // Real layout of a current Froststrap: the program in %LocalAppData%\Froststrap, everything else in %AppData%\Froststrap.
+        var home = Path.Combine(_local, "AppData");
+        string local = Path.Combine(home, "Local"), roaming = Path.Combine(home, "Roaming");
+        Directory.CreateDirectory(Path.Combine(local, "Froststrap"));
+        File.WriteAllText(Path.Combine(local, "Froststrap", "Froststrap.exe"), "");
+        var v = Path.Combine(roaming, "Froststrap", "Versions", "version-c1f9d027352b4852");
+        Directory.CreateDirectory(Path.Combine(v, "ClientSettings"));
+        File.WriteAllText(Path.Combine(v, "RobloxPlayerBeta.exe"), "");
+        var mods = Path.Combine(roaming, "Froststrap", "Modifications", "ClientSettings"); Directory.CreateDirectory(mods);
+        File.WriteAllText(Path.Combine(mods, "ClientAppSettings.json"), "{\"DFIntTaskSchedulerTargetFps\":\"9999\"}");
+        File.WriteAllText(Path.Combine(roaming, "Froststrap", "Settings.json"), "{ \"UseFastFlagManager\": true }");
+
+        var c = FrameRateInspector.Inspect(local, null, LauncherKind.Unknown);
+        Assert.Equal(v, c.VersionFolder);
+        Assert.Equal(LauncherKind.Froststrap, c.Launcher);
+        Assert.True(c.LauncherManagesFlags);
+        Assert.True(c.LauncherHasTargetFps);
+        Assert.Equal(Path.Combine(mods, "ClientAppSettings.json"), c.LauncherFlagFile);
+    }
+
+    [Fact]
     public void A_launcher_managed_setup_like_froststrap_is_read_correctly()
     {
         const string flags = "{\"FIntFRMMinGrassDistance\":\"0\",\"DFIntTextureQualityOverride\":\"0\",\"DFFlagTextureQualityOverrideEnabled\":\"True\",\"DFIntCSGLevelOfDetailSwitchingDistance\":\"0\",\"FFlagDebugSkyGray\":\"True\"}";

@@ -11,6 +11,12 @@ public static class Changelog
 {
     public static readonly IReadOnlyList<ChangelogEntry> Entries = new ChangelogEntry[]
     {
+        new("2.5.2", "2026-12-21", new[]
+        {
+            "Fixed: the Auto Clicker with HitFix no longer costs Roblox frames. It used to raise all of Nighty above Roblox, put its clicker into Windows' real-time multimedia class, lock it to one core and busy-wait through every press, using about a quarter of a CPU core and dropping Roblox from 120 to about 60-75 FPS while clicking. It now uses about a twentieth of a core with the same timing (every click still within 1 ms of its moment)",
+            "Fixed: Roblox launched through a Froststrap that installs into AppData\\Roaming is now recognised. Before, Nighty ignored it, so Roblox priority and \"no Windows throttling\" from the FPS boost were never applied, the log filled with a line every 3 seconds, and the FPS cap check, cursor and font mods looked in the wrong folder",
+            "Fixed: if something resets Roblox's priority or throttling after the FPS boost set it, Nighty now notices within a few seconds and puts it back (and writes it in the log). Closing Nighty still restores Roblox's original values",
+        }),
         new("2.5.1", "2026-11-02", new[]
         {
             "Fixed: Aim assist > Apply no longer slows your mouse everywhere. It used to write the pointer speed to Windows for good, ignoring \"only in Roblox\" and the slot-1 slowdown. Now, with \"only in Roblox\" on, Apply changes nothing in Windows until Roblox is in front, and with the slot-1 slowdown on it never touches your normal pointer speed. If an earlier Apply left your mouse slow, pressing Apply again puts your original speed back",

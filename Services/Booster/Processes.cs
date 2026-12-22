@@ -31,15 +31,44 @@ public static class RobloxClientDetector
     {
         if (string.IsNullOrEmpty(imagePath)) return LauncherKind.Unknown;
         string full = imagePath.Replace('/', '\\');
-        foreach (var (folder, kind) in Roots)
+        // Launchers live under %LocalAppData%, except some (Froststrap) that install to %AppData% (Roaming) next to it.
+        foreach (var appData in new[] { localAppData, RoamingBesides(localAppData) })
         {
-            string root = System.IO.Path.Combine(localAppData, folder, "Versions") + "\\";
-            if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return kind;
+            if (appData is null) continue;
+            foreach (var (folder, kind) in Roots)
+            {
+                string root = System.IO.Path.Combine(appData, folder, "Versions") + "\\";
+                if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return kind;
+            }
         }
         foreach (var r in extraRoots ?? Array.Empty<string>())
             if (full.StartsWith(r.TrimEnd('\\') + "\\Versions\\", StringComparison.OrdinalIgnoreCase)) return LauncherKind.Official;
         return LauncherKind.Unknown;
     }
+
+    /// <summary>The Roaming folder that sits beside a Local AppData folder (…\AppData\Local → …\AppData\Roaming), or null.</summary>
+    internal static string? RoamingBesides(string localAppData)
+    {
+        var parent = System.IO.Path.GetDirectoryName(localAppData.TrimEnd('\\', '/'));
+        return string.IsNullOrEmpty(parent) ? null : System.IO.Path.Combine(parent, "Roaming");
+    }
+
+    /// <summary>Where a launcher (Bloxstrap, Froststrap, ...) might keep its data: %LocalAppData%\name, then %AppData%\name.</summary>
+    public static IEnumerable<string> LauncherRootCandidates(string localAppData, string name)
+    {
+        yield return System.IO.Path.Combine(localAppData, name);
+        if (RoamingBesides(localAppData) is { } roaming) yield return System.IO.Path.Combine(roaming, name);
+    }
+
+    /// <summary>
+    /// The launcher's data folder: the candidate that really holds Versions, Modifications or Settings.json. Froststrap, for one,
+    /// keeps only its program in Local and everything else in Roaming. Falls back to the Local folder when neither has them.
+    /// </summary>
+    public static string LauncherRoot(string localAppData, string name) =>
+        LauncherRootCandidates(localAppData, name).FirstOrDefault(r =>
+            System.IO.Directory.Exists(System.IO.Path.Combine(r, "Versions")) || System.IO.Directory.Exists(System.IO.Path.Combine(r, "Modifications"))
+            || System.IO.File.Exists(System.IO.Path.Combine(r, "Settings.json")))
+        ?? System.IO.Path.Combine(localAppData, name);
 
     /// <param name="machineRoots">Folders such as C:\Program Files (x86)\Roblox where an all-users install keeps its Versions folder.</param>
     public static RobloxSession Detect(IProcessSource source, string localAppData, IEnumerable<string>? machineRoots = null)

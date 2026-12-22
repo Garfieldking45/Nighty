@@ -101,29 +101,26 @@ internal static class Wait
 }
 
 /// <summary>
-/// Gives the calling thread the best scheduling Windows will allow: multimedia-scheduler "Games" class at critical
-/// priority, and with HitFix a time-critical thread pinned to one core (never core 0, which takes the interrupts).
+/// Gives the calling thread good scheduling without taking it away from the game: a high (with HitFix time-critical) thread
+/// priority, no power throttling, and with HitFix a <i>preferred</i> fast core (never core 0, which takes the interrupts).
+/// It deliberately does not join the multimedia "Games" class (that lifts the thread into the real-time band, above every
+/// thread of the game itself) and does not lock the thread to one core (Windows must stay free to move it out of the game's way).
 /// Dispose on the same thread to undo it.
 /// </summary>
 internal sealed class ThreadBoost : IDisposable
 {
-    private IntPtr _mmcss;
-    private UIntPtr _oldMask;
-    private NativeMethods.GROUP_AFFINITY _oldGroupAffinity;
     private NativeMethods.PROCESSOR_NUMBER _oldIdeal;
-    private bool _pinned, _pinnedByGroup, _throttleOptOut;
+    private bool _idealByGroup, _idealLegacy, _throttleOptOut;
+    private uint _oldIdealLegacy;
     private int _oldPriority;
     private readonly IntPtr _thread = NativeMethods.GetCurrentThread();
 
-    /// <summary>Core the thread was pinned to (its number inside its processor group), or -1.</summary>
+    /// <summary>Core the thread prefers (its number inside its processor group), or -1.</summary>
     public int Core { get; private set; } = -1;
 
     public static ThreadBoost Apply(bool hitFix)
     {
         var b = new ThreadBoost();
-        uint idx = 0;
-        b._mmcss = NativeMethods.AvSetMmThreadCharacteristicsW("Games", ref idx);
-        if (b._mmcss != IntPtr.Zero) NativeMethods.AvSetMmThreadPriority(b._mmcss, NativeMethods.AVRT_PRIORITY_CRITICAL);
         b._oldPriority = NativeMethods.GetThreadPriority(b._thread);
         NativeMethods.SetThreadPriority(b._thread, hitFix ? NativeMethods.THREAD_PRIORITY_TIME_CRITICAL : 2);
 
@@ -131,28 +128,26 @@ internal sealed class ThreadBoost : IDisposable
         var state = new NativeMethods.PROCESS_POWER_THROTTLING_STATE { Version = 1, ControlMask = NativeMethods.THROTTLE_EXECUTION_SPEED, StateMask = 0 };
         b._throttleOptOut = NativeMethods.SetThreadInformation(b._thread, NativeMethods.ThreadPowerThrottling, ref state, System.Runtime.InteropServices.Marshal.SizeOf(state));
 
-        // Pinning only helps when there is a spare core; on 2-core PCs it would fight the game for it.
-        if (hitFix && Environment.ProcessorCount >= 4 && !b.PinToFastCore()) b.PinToHighestCore();
+        // A preferred core only helps when there is a spare one; on 2-core PCs it would sit on the game's.
+        if (hitFix && Environment.ProcessorCount >= 4 && !b.PreferFastCore()) b.PreferHighestCore();
         return b;
     }
 
-    /// <summary>Pins to the fastest usable core (a performance core on hybrid CPUs). False if CPU Sets are unavailable or the pin was refused.</summary>
-    private bool PinToFastCore()
+    /// <summary>Prefers the fastest usable core (a performance core on hybrid CPUs). False if CPU Sets are unavailable.</summary>
+    private bool PreferFastCore()
     {
         var pick = CpuTopology.PickFastCore(CpuTopology.Read());
         if (pick is null) return false;
         var (group, number) = pick.Value;
-        var affinity = new NativeMethods.GROUP_AFFINITY { Mask = (UIntPtr)(1UL << number), Group = group };
-        if (!NativeMethods.SetThreadGroupAffinity(_thread, ref affinity, out _oldGroupAffinity)) return false;
         var ideal = new NativeMethods.PROCESSOR_NUMBER { Group = group, Number = number };
-        NativeMethods.SetThreadIdealProcessorEx(_thread, ref ideal, out _oldIdeal);
-        _pinned = _pinnedByGroup = true;
+        if (!NativeMethods.SetThreadIdealProcessorEx(_thread, ref ideal, out _oldIdeal)) return false;
+        _idealByGroup = true;
         Core = number;
         return true;
     }
 
-    /// <summary>Fallback for systems without CPU Sets: the highest-numbered core the process may use, never core 0.</summary>
-    private void PinToHighestCore()
+    /// <summary>Fallback for systems without CPU Sets: prefer the highest-numbered core the process may use, never core 0.</summary>
+    private void PreferHighestCore()
     {
         if (!NativeMethods.GetProcessAffinityMask(NativeMethods.GetCurrentProcess(), out var procMask, out _)) return;
         ulong mask = procMask.ToUInt64();
@@ -160,25 +155,20 @@ internal sealed class ThreadBoost : IDisposable
         for (int i = Math.Min(63, Environment.ProcessorCount - 1); i >= 1; i--)
             if ((mask >> i & 1) != 0) { core = i; break; }
         if (core <= 0) return;
-        var old = NativeMethods.SetThreadAffinityMask(_thread, (UIntPtr)(1UL << core));
-        if (old != UIntPtr.Zero) { _oldMask = old; _pinned = true; Core = core; NativeMethods.SetThreadIdealProcessor(_thread, (uint)core); }
+        uint old = NativeMethods.SetThreadIdealProcessor(_thread, (uint)core);
+        if (old != uint.MaxValue) { _oldIdealLegacy = old; _idealLegacy = true; Core = core; }
     }
 
     public void Dispose()
     {
-        if (_pinnedByGroup)
-        {
-            NativeMethods.SetThreadGroupAffinity(_thread, ref _oldGroupAffinity, IntPtr.Zero);
-            NativeMethods.SetThreadIdealProcessorEx(_thread, ref _oldIdeal, out _);
-        }
-        else if (_pinned) NativeMethods.SetThreadAffinityMask(_thread, _oldMask);
+        if (_idealByGroup) NativeMethods.SetThreadIdealProcessorEx(_thread, ref _oldIdeal, out _);
+        else if (_idealLegacy) NativeMethods.SetThreadIdealProcessor(_thread, _oldIdealLegacy);
         if (_throttleOptOut)
         {
             var state = new NativeMethods.PROCESS_POWER_THROTTLING_STATE { Version = 1 };   // control mask 0 = back to what Windows decides
             NativeMethods.SetThreadInformation(_thread, NativeMethods.ThreadPowerThrottling, ref state, System.Runtime.InteropServices.Marshal.SizeOf(state));
         }
         NativeMethods.SetThreadPriority(_thread, _oldPriority);
-        if (_mmcss != IntPtr.Zero) NativeMethods.AvRevertMmThreadCharacteristics(_mmcss);
     }
 }
 
@@ -239,7 +229,9 @@ public sealed class ClickerService
     private Session? _winding;                     // the last one to stop: Start() waits for it so two loops never overlap
 
     private System.Runtime.GCLatencyMode _gcMode;
-    private ProcessPriorityClass _priorClass = ProcessPriorityClass.Normal;
+    /// <summary>HitFix's spin window. Kept for the life of the clicker: hold mode starts a session per press, and a fresh tuner
+    /// would begin at its cautious prior every time instead of the small margin this PC's timer has proven it needs.</summary>
+    private SpinTuner? _tuner;
     private int _tuneHolders;                      // sessions that currently hold the process tuning (timer resolution, priority)
 
     private readonly IClickSink _sink;
@@ -406,15 +398,8 @@ public sealed class ClickerService
             if (!_host.ProcessTuning) return;
             _gcMode = System.Runtime.GCSettings.LatencyMode;
             try { System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency; } catch { }   // avoid long GC pauses mid-fight
-            try
-            {
-                using var proc = Process.GetCurrentProcess();
-                _priorClass = proc.PriorityClass;
-                // High, never Real-time: a time-critical clicker thread inside a High process lands on the same scheduling
-                // level without letting the whole app (and its UI thread) outrank Windows' own system work.
-                proc.PriorityClass = _s.HitFix ? ProcessPriorityClass.High : ProcessPriorityClass.AboveNormal;
-            }
-            catch { }
+            // The process priority class is left alone on purpose. Raising it put the whole app (UI, overlays, hooks) above
+            // Roblox while clicking and cost frames; the clicker thread is time-critical either way (15 in any normal class).
         }
     }
 
@@ -429,7 +414,6 @@ public sealed class ClickerService
             Wait.SpinMs = 0.4;
             if (!_host.ProcessTuning) return;
             try { System.Runtime.GCSettings.LatencyMode = _gcMode; } catch { }
-            try { using var proc = Process.GetCurrentProcess(); proc.PriorityClass = _priorClass; } catch { }
         }
     }
 
@@ -439,9 +423,9 @@ public sealed class ClickerService
         {
             using var boost = ThreadBoost.Apply(hitFix);
             EngineInfo = hitFix
-                ? $"HitFix on · {(boost.Core >= 0 ? $"core {boost.Core}" : "shared cores")} · time-critical thread"
+                ? $"HitFix on · {(boost.Core >= 0 ? $"prefers core {boost.Core}" : "shared cores")} · time-critical thread"
                 : "Standard timing";
-            RunLoop(s, hitFix, hitFix ? new SpinTuner(Wait.HighResolutionAvailable) : null);
+            RunLoop(s, hitFix, hitFix ? (_tuner ??= new SpinTuner(Wait.HighResolutionAvailable)) : null);
         }
         catch (Exception ex)
         {
@@ -547,7 +531,8 @@ public sealed class ClickerService
                 }
                 refused = 0;
                 s.Pressed = true;
-                try { Wait.Ms(holdMs, ct); }
+                // The release needs no busy-wait: the high-resolution timer lands it well within the game's input sampling.
+                try { Wait.Until(Wait.Now + Wait.FromMs(holdMs), ct, 0.0); }
                 finally { _sink.Button(button, false); s.Pressed = false; }   // never leave the button stuck down
                 lock (_gate) _stamps.Enqueue(Environment.TickCount64);
                 Interlocked.Increment(ref _total);

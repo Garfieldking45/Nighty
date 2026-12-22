@@ -132,6 +132,23 @@ public class GameModeEngineTests
     }
 
     [Fact]
+    public void A_priority_reset_by_something_else_is_put_back_and_still_restored_at_the_end()
+    {
+        var r = new EngineRig();
+        var game = r.World.Roblox();
+        r.Engine.Activate(EngineRig.Set(ActionIds.Priority));
+        Assert.Equal(PriorityNames.High, game.Priority);
+
+        game.Priority = PriorityNames.Normal;          // another program (or Roblox itself) drops it back
+        r.Engine.Tick();
+        Assert.Equal(PriorityNames.High, game.Priority);
+        Assert.Contains(r.Logs, l => l.Contains("set back", StringComparison.OrdinalIgnoreCase));
+
+        r.Engine.Deactivate();
+        Assert.Equal(PriorityNames.Normal, game.Priority);   // the original from before Nighty is what comes back
+    }
+
+    [Fact]
     public void Several_roblox_clients_are_all_handled()
     {
         var r = new EngineRig();
@@ -166,6 +183,29 @@ public class GameModeEngineTests
         Assert.True(s.IsRunning);
         Assert.Equal(expected, s.Launcher);
         Assert.Single(s.Clients);
+    }
+
+    [Theory]
+    [InlineData("Froststrap", LauncherKind.Froststrap)]
+    [InlineData("Bloxstrap", LauncherKind.Bloxstrap)]
+    [InlineData("Fishstrap", LauncherKind.Fishstrap)]
+    public void A_launcher_installed_under_roaming_AppData_is_recognised(string folder, LauncherKind expected)
+    {
+        // Froststrap (and some strap forks) keep their Versions folder in %AppData% (Roaming), not %LocalAppData%.
+        var w = new FakeWorld();
+        w.Add("RobloxPlayerBeta", $@"C:\Users\Test\AppData\Roaming\{folder}\Versions\version-c1f9d027352b4852\RobloxPlayerBeta.exe");
+        var s = RobloxClientDetector.Detect(w, FakeWorld.Local);
+        Assert.True(s.IsRunning);
+        Assert.Equal(expected, s.Launcher);
+        Assert.Empty(s.Notes);
+    }
+
+    [Fact]
+    public void A_client_elsewhere_under_roaming_AppData_is_still_ignored()
+    {
+        var w = new FakeWorld();
+        w.Add("RobloxPlayerBeta", @"C:\Users\Test\AppData\Roaming\SomethingElse\Versions\v1\RobloxPlayerBeta.exe");
+        Assert.False(RobloxClientDetector.Detect(w, FakeWorld.Local).IsRunning);
     }
 
     [Fact]
